@@ -1,0 +1,71 @@
+seed: 42
+
+data:
+  processed_root: dataset/processed
+  splits_dir: dataset/splits
+  train_split: train
+  val_split: val
+  test_split: test
+  image_mode: rgb          # rgb or grayscale_to_rgb
+  max_instances: null      # set an integer to cap instances per image during training
+
+model:
+  model_id: facebook/sam3
+  prompt: radar hyperbola
+  hf_token_env: HF_TOKEN
+  lora:
+    rank: 16
+    alpha: 32
+    dropout: 0.05
+    target_modules: [q_proj, k_proj, v_proj, o_proj, fc1, fc2]
+    modules_to_save: [mask_embedder, presence_head, semantic_projection]
+
+training:
+  output_dir: outputs/sam3_lora_hyperbola
+  epochs: 20
+  batch_size: 1
+  grad_accum: 4
+  num_workers: 2
+  lr: 0.0002
+  weight_decay: 0.01
+  min_lr_factor: 0.05
+  grad_clip: 0.1
+  early_stopping_patience: 6
+  device: auto             # auto, cuda, mps, cpu
+  precision: auto          # auto, bf16, fp16, fp32
+  save_latest: true
+
+loss:
+  semantic_focal_weight: 5.0
+  semantic_dice_weight: 5.0
+  semantic_surface_weight: 0.5
+  surface_ramp_epochs: 15
+  instance_focal_weight: 5.0
+  instance_dice_weight: 5.0
+  instance_cls_weight: 2.0
+  instance_presence_weight: 1.0
+  focal_alpha_semantic: 0.6
+  focal_gamma_semantic: 1.6
+  focal_alpha_instance: 0.25
+  focal_gamma_instance: 2.0
+
+augmentation:
+  enabled: true
+  horizontal_flip_p: 0.5
+  shift_scale_p: 0.4
+  shift_limit: 0.03
+  scale_limit: 0.05
+  brightness_contrast_p: 0.5
+  brightness_limit: 0.12
+  contrast_limit: 0.12
+  gamma_p: 0.3
+  gamma_limit: [0.90, 1.10]
+  gaussian_noise_p: 0.3
+  noise_std_limit: [0.005, 0.030]
+  gaussian_blur_p: 0.15
+  blur_kernel_size: 3
+
+postprocess:
+  min_component_area: 10
+  closing_kernel: 3
+  threshold: 0.5
