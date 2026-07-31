@@ -1,174 +1,147 @@
-# SAM3 Hyperbola Fine-Tuning
+# Native SAM 3 instance fine-tuning for radargram hyperbolae
 
-A focused, readable project for fine-tuning **SAM3** with LoRA adapters on GPR radargram hyperbola masks.
+This standalone subproject fine-tunes the **official Meta SAM 3 detector and mask-query head** on the processed dataset produced by the parent `radargram_hyperbola_benchmark` project.
 
-The project intentionally contains **only SAM3-related code**. It is designed to read the processed dataset structure produced by your existing `radargram_hyperbola_benchmark` project:
+It deliberately does **not** replace SAM 3 with a binary semantic decoder. Every hyperbola remains a separate ground-truth mask, Hungarian matching assigns different objects to different SAM 3 queries, matched queries receive box/focal/Dice losses, and unmatched queries receive negative classification supervision.
 
-```text
-dataset/processed/
-  images/
-  semantic_masks/
-  instance_masks/
-  annotations/manifest.csv
+## What is included
 
-dataset/splits/
-  train.txt
-  val.txt
-  test.txt
-```
+- A deterministic converter from the benchmark manifest and object-mask folders to split-specific COCO files accepted by Meta's `Sam3ImageDataset`.
+- Native SAM 3 fine-tuning configs with mask, box, GIoU, and query-classification losses.
+- An overfit diagnostic, frozen-backbone warm-up, and partial-backbone fine-tuning stage.
+- Mask AP, AP50, AP75, precision, recall, F1, matched IoU, count MAE, and optimized score/mask threshold sweeps.
+- Original-size prediction export with one PNG and coordinate CSV per instance.
+- Unit tests for RLE conversion, boxes, split isolation, matching, NMS, and empty predictions.
 
-The manifest must include these columns:
+## 1. Install
 
-```text
-image_id,image_path,semantic_mask_path,instance_mask_dir,width,height,num_instances
-```
-
-Each `instance_mask_dir` should contain one binary PNG per hyperbola instance, for example:
-
-```text
-dataset/processed/instance_masks/<image_id>/object_001.png
-dataset/processed/instance_masks/<image_id>/object_002.png
-```
-
-## What this project trains
-
-The training code uses the same high-level idea as the GeoPlanAgent SAM3-LoRA fine-tune:
-
-- The SAM3 base model is loaded from Hugging Face.
-- LoRA adapters are applied to `q_proj`, `k_proj`, `v_proj`, `o_proj`, `fc1`, and `fc2` modules.
-- `mask_embedder`, `presence_head`, and `semantic_projection` are saved/trained with the adapter when those modules exist in the model.
-- The fixed prompt is configurable; the default is `radar hyperbola`.
-- The main training target is the **semantic head**: the union of all hyperbola instance masks.
-- If the installed SAM3 implementation exposes instance proposal tensors (`pred_masks`, `pred_logits`, `presence_logits`), the code also adds optional multi-instance supervision.
-
-The most stable prediction path is:
-
-```text
-SAM3 semantic probability map
-  -> threshold
-  -> small-component cleanup
-  -> connected-component splitting
-  -> practical instance masks
-```
-
-This is deliberately simple and robust. If many hyperbolae touch, replace the connected-component splitter in `src/sam3_hyperbola/postprocess.py` with a domain-specific splitter such as skeletonization plus curve fitting.
-
-## Installation
+SAM 3 currently requires Python 3.12+, a CUDA-capable system, and the official gated checkpoint.
 
 ```bash
-cd sam3_hyperbola_finetune
-python -m venv .venv
-source .venv/bin/activate  # Windows: .venv\Scripts\activate
-pip install -U pip
-pip install -r requirements.txt
+git clone https://github.com/facebookresearch/sam3.git
+pip install -e "./sam3[train]"
+pip install -e "./sam3_instance_finetune[dev]"
+hf auth login
 ```
 
-SAM3 is gated on Hugging Face. Accept the model license, then set a token:
+The first training run downloads the official image checkpoint unless `--initial-checkpoint` is supplied. The language BPE file is included in the official repository at `sam3/assets/bpe_simple_vocab_16e6.txt.gz`.
+
+## 2. Export the existing processed dataset
+
+From the parent benchmark repository root:
 
 ```bash
-export HF_TOKEN=hf_xxx
+python sam3_instance_finetune/scripts/export_dataset.py \
+  --processed-root dataset/processed \
+  --splits-dir dataset/splits \
+  --output-root dataset/sam3_hyperbola \
+  --materialize hardlink
 ```
 
-## 1. Check dataset paths
+`hardlink` avoids duplicating image bytes and automatically falls back to copying across filesystems. Object masks are exported as lossless COCO RLE, which is safer than polygons for thin hyperbola responses.
+
+Validate the export:
 
 ```bash
-python scripts/check_dataset.py \
-  --processed-root /path/to/dataset/processed \
-  --splits-dir /path/to/dataset/splits \
-  --check-pixels
+python sam3_instance_finetune/scripts/validate_setup.py \
+  --dataset-root dataset/sam3_hyperbola \
+  --require-sam3
 ```
 
-`--check-pixels` opens every image and mask, checks sizes, and catches empty instance masks. You can omit it for a faster path-only check.
+## 3. Mandatory tiny-set overfit test
 
-## 2. Train SAM3-LoRA
-
-Edit `configs/sam3_lora.yaml`, especially:
-
-```yaml
-data:
-  processed_root: /path/to/dataset/processed
-  splits_dir: /path/to/dataset/splits
-```
-
-Then run:
+Create a deterministic 16-image training subset and a small validation subset:
 
 ```bash
-python scripts/train_sam3_lora.py --config configs/sam3_lora.yaml
+python sam3_instance_finetune/scripts/export_dataset.py \
+  --processed-root dataset/processed \
+  --splits-dir dataset/splits \
+  --output-root dataset/sam3_hyperbola_overfit \
+  --limit-train 16 \
+  --limit-val 8 \
+  --limit-test 8 \
+  --materialize hardlink
 ```
 
-To resume:
+Train only the detector/query/mask heads:
 
 ```bash
-python scripts/train_sam3_lora.py --config configs/sam3_lora.yaml --resume
+python sam3_instance_finetune/scripts/train.py \
+  --config sam3_instance_finetune/configs/overfit.yaml \
+  --bpe-path /path/to/sam3/assets/bpe_simple_vocab_16e6.txt.gz \
+  --num-gpus 1
 ```
 
-Important outputs:
+Do not start a long run until this tiny set reaches very high training recall and matched IoU. Failure here indicates an installation, annotation, or upstream compatibility issue rather than insufficient loss weight.
 
-```text
-outputs/sam3_lora_hyperbola/
-  best_adapter/          # best validation semantic IoU adapter
-  latest_adapter/        # latest adapter for resume
-  trainer_state.pt       # optimizer/scheduler state for resume
-  history.json
-  best_metrics.json
-  config_used.yaml
-```
+## 4. Staged training
 
-## 3. Evaluate
+### Stage 1: detector and mask-head warm-up
 
 ```bash
-python scripts/evaluate_sam3_lora.py \
-  --config configs/sam3_lora.yaml \
-  --adapter outputs/sam3_lora_hyperbola/best_adapter \
-  --split test
+python sam3_instance_finetune/scripts/train.py \
+  --config sam3_instance_finetune/configs/stage1_heads.yaml \
+  --bpe-path /path/to/sam3/assets/bpe_simple_vocab_16e6.txt.gz \
+  --num-gpus 1
 ```
 
-The evaluator reports semantic metrics and practical instance metrics. The instance metrics are based on connected components from the semantic prediction, not a full COCO AP evaluation.
-
-## 4. Predict and export instance masks
+### Stage 2: unfreeze the vision backbone at a low learning rate
 
 ```bash
-python scripts/predict_sam3_lora.py \
-  --config configs/sam3_lora.yaml \
-  --adapter outputs/sam3_lora_hyperbola/best_adapter \
-  --split test \
-  --output-dir outputs/predictions/sam3_lora_hyperbola
+python sam3_instance_finetune/scripts/train.py \
+  --config sam3_instance_finetune/configs/stage2_partial.yaml \
+  --bpe-path /path/to/sam3/assets/bpe_simple_vocab_16e6.txt.gz \
+  --initial-checkpoint outputs/sam3_instance/stage1_heads/checkpoints/checkpoint.pt \
+  --num-gpus 1
 ```
 
-For every image, prediction writes:
+The text backbone remains frozen. The default config uses 200 native SAM 3 queries, sampled mask focal/Dice loss, box L1/GIoU loss, exhaustive unmatched-query classification, bfloat16, activation checkpointing inherited from SAM 3, and effective batch size four through gradient accumulation.
 
-```text
-outputs/predictions/sam3_lora_hyperbola/<image_id>/
-  mask_all_pred.png
-  overlay.png
-  prediction.json
-  objects/object_001_pred.png
-  coordinates/object_001_pixels.csv
+The presence head is intentionally disabled because the current processed benchmark contains positive samples but no verified negative radargrams. Inference and validation therefore use query confidence directly instead of multiplying it by an untrained presence score.
+
+## 5. Optimized instance evaluation
+
+The sweep performs **one GPU forward pass per image**. It then evaluates all requested score/mask threshold combinations on CPU, avoiding repeated SAM 3 inference.
+
+```bash
+python sam3_instance_finetune/scripts/evaluate.py \
+  --checkpoint outputs/sam3_instance/stage2_partial/checkpoints/checkpoint.pt \
+  --bpe-path /path/to/sam3/assets/bpe_simple_vocab_16e6.txt.gz \
+  --dataset-root dataset/sam3_hyperbola \
+  --split val \
+  --score-thresholds 0.05,0.1,0.2,0.3,0.4,0.5 \
+  --mask-thresholds 0.4,0.5,0.6 \
+  --output-dir outputs/sam3_instance/threshold_sweep
 ```
 
-The JSON file contains object boxes, foreground pixel counts, mask paths, and coordinate CSV paths.
+The best setting is written to `threshold_sweep.json`. Select checkpoints using mask AP/F1 rather than semantic Dice.
 
-## Notes for radargrams
+## 6. Predict and export per-instance coordinates
 
-- Use `data.image_mode: grayscale_to_rgb` if your radargram PNGs are grayscale and you want explicit channel replication.
-- The default augmentations are conservative: horizontal flips, small shifts/scales, brightness/contrast/gamma, Gaussian noise, and mild blur.
-- Vertical flips, arbitrary rotations, perspective transforms, and elastic deformation are avoided because they can break radargram geometry.
-- For very thin hyperbola labels, consider slightly dilating your annotation masks before training. One-pixel-wide masks can make IoU unstable.
-- For cross-validation, group images by simulation/survey/source so that patches from the same radargram do not leak across train and validation splits.
+```bash
+python sam3_instance_finetune/scripts/predict.py \
+  --checkpoint outputs/sam3_instance/stage2_partial/checkpoints/checkpoint.pt \
+  --bpe-path /path/to/sam3/assets/bpe_simple_vocab_16e6.txt.gz \
+  --input-root dataset/processed/images \
+  --output-root outputs/predictions/sam3_instance \
+  --score-threshold 0.3 \
+  --mask-threshold 0.5
+```
 
-## Code map
+Each image receives `overlay.png`, `mask_all_pred.png`, individual masks, per-instance pixel-coordinate CSV files, and `prediction.json`, all in the original radargram coordinate system.
 
-```text
-src/sam3_hyperbola/config.py       YAML config dataclasses and validation
-src/sam3_hyperbola/data.py         processed dataset reader
-src/sam3_hyperbola/augment.py      conservative radargram augmentations
-src/sam3_hyperbola/modeling.py     SAM3 + LoRA construction/loading/saving
-src/sam3_hyperbola/losses.py       semantic and optional instance losses
-src/sam3_hyperbola/engine.py       train/evaluate/predict loops
-src/sam3_hyperbola/postprocess.py  thresholding and connected-component splitting
-src/sam3_hyperbola/io.py           prediction export helpers
-scripts/check_dataset.py           dataset validation
-scripts/train_sam3_lora.py         training entry point
-scripts/evaluate_sam3_lora.py      evaluation entry point
-scripts/predict_sam3_lora.py       prediction/export entry point
+## Important safeguards
+
+- Every visible target should have an object mask. The exporter marks category supervision as exhaustive, so unlabeled targets would be treated as false positives.
+- Aspect ratio is preserved during training: images are resized by scale and padded to 1008 square instead of being stretched.
+- The official SAM 3 checkpoint is loaded by the native builder. Stage 2 loads the Stage 1 model weights but starts a fresh optimizer; `--resume-from` is reserved for continuing an interrupted run with optimizer state.
+- Evaluation defaults to `use_presence=false`, matching training.
+- Full threshold sweeps are separate from epoch validation; the training config validates every few epochs at a fixed postprocessing path to keep training practical.
+
+## Tests
+
+```bash
+cd sam3_instance_finetune
+pytest -q
+ruff check .
 ```
