@@ -1,0 +1,29 @@
+_base_: base.yaml
+paths:
+  experiment_log_dir: outputs/sam3_instance/overfit
+trainer:
+  max_epochs: 100
+  val_epoch_freq: 10
+  gradient_accumulation_steps: 1
+  model:
+    freeze_patterns:
+      - backbone.vision_backbone.*
+      - backbone.language_backbone.*
+  data:
+    train:
+      dataset:
+        limit_ids: 16
+      num_workers: 0
+    val:
+      dataset:
+        limit_ids: 8
+      num_workers: 0
+  optim:
+    options:
+      lr:
+        - scheduler:
+            _target_: sam3.train.optim.schedulers.InverseSquareRootParamScheduler
+            base_lr: 0.0001
+            timescale: 100
+            warmup_steps: 20
+            cooldown_steps: 100

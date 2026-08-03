@@ -1,0 +1,13 @@
+_base_: base.yaml
+paths:
+  experiment_log_dir: outputs/sam3_instance/stage2_partial
+  # Set this to stage1_heads/checkpoints/checkpoint.pt, or pass --initial-checkpoint.
+  initial_checkpoint: null
+trainer:
+  max_epochs: 40
+  val_epoch_freq: 5
+  gradient_accumulation_steps: 4
+  model:
+    load_from_HF: true
+    freeze_patterns:
+      - backbone.language_backbone.*

@@ -1,0 +1,11 @@
+_base_: base.yaml
+paths:
+  experiment_log_dir: outputs/sam3_instance/stage1_heads
+trainer:
+  max_epochs: 10
+  val_epoch_freq: 2
+  gradient_accumulation_steps: 4
+  model:
+    freeze_patterns:
+      - backbone.vision_backbone.*
+      - backbone.language_backbone.*

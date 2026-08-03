@@ -1,13 +1,32 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
 [project]
-name = "sam3-hyperbola-finetune"
-version = "0.1.1"
-description = "Focused SAM3-LoRA fine-tuning for radargram hyperbola segmentation."
-requires-python = ">=3.10"
-readme = "README.md"
+name = "radarseg-sam3-instance"
+version = "0.2.0"
+description = "Native SAM 3 instance fine-tuning for radargram hyperbola masks"
+requires-python = ">=3.12"
+dependencies = [
+  "numpy>=1.26",
+  "pandas>=2.1",
+  "Pillow>=10.2",
+  "PyYAML>=6.0.1",
+  "omegaconf>=2.3",
+  "scipy>=1.12",
+  "tqdm>=4.66",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "ruff>=0.6"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 100
-
-[tool.ruff.lint]
-select = ["E4", "E7", "E9", "F"]
-ignore = ["E402"]
+target-version = "py312"
